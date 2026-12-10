@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cello-bridge"
+version = "1.0.0"
+description = "Cello spruce soundboard and maple bridge acoustic pairing micro-batch aggregation and permutation invariance engine"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

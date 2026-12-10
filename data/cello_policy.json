@@ -1,0 +1,57 @@
+{
+  "active_release": "cremona-r1",
+  "releases": {
+    "cremona-r1": {
+      "release_id": "cremona-r1",
+      "horizon_unix": 1765400000,
+      "sentinel_codes": [-555.0, -444.0],
+      "base_weights": {
+        "grain_pitch_mm": -0.24,
+        "sound_vel_kms": 0.45,
+        "bridge_arch_mm": 0.21,
+        "damping_q_inv": -0.32
+      },
+      "default_centers": {
+        "grain_pitch_mm": 1.35,
+        "sound_vel_kms": 5.45,
+        "bridge_arch_mm": 112.0,
+        "damping_q_inv": 0.0072
+      },
+      "step_alpha": 0.06,
+      "norm_cap": 1.4,
+      "wolf_policy": {
+        "downweight_wolf_avg": 0.36,
+        "isolate_wolf_avg": 0.62,
+        "dampen_ratio": 0.25,
+        "vintage_age_min": 40,
+        "max_vintage_wolf": 0.16
+      }
+    },
+    "cremona-r2": {
+      "release_id": "cremona-r2",
+      "horizon_unix": 1765400000,
+      "sentinel_codes": [-555.0, -444.0],
+      "base_weights": {
+        "grain_pitch_mm": -0.30,
+        "sound_vel_kms": 0.48,
+        "bridge_arch_mm": 0.18,
+        "damping_q_inv": -0.36
+      },
+      "default_centers": {
+        "grain_pitch_mm": 1.25,
+        "sound_vel_kms": 5.60,
+        "bridge_arch_mm": 111.5,
+        "damping_q_inv": 0.0068
+      },
+      "step_alpha": 0.05,
+      "norm_cap": 1.1,
+      "wolf_policy": {
+        "downweight_wolf_avg": 0.32,
+        "isolate_wolf_avg": 0.56,
+        "dampen_ratio": 0.20,
+        "vintage_age_min": 38,
+        "max_vintage_wolf": 0.14
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18524:8000"
+    environment:
+      PYTHONPATH: /opt/cello_bridge/src
+      CELLO_WORKSHOP_DB: /tmp/cello_bridge.sqlite3
+    restart: unless-stopped
