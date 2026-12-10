@@ -14,7 +14,7 @@ from cello_bridge.luthier_fold.service import LuthierDecimalFolder
 from cello_bridge.pair_accum.service import PairWeightAccumulator
 from cello_bridge.spruce_intake.service import SprucePairIntake
 from cello_bridge.wolf_arbiter.contracts import WolfArbitrationOutput
-from cello_bridge.wolf_arbiter.service import WolfToneArbiter
+from cello_bridge.wolf_arbiter.service import WolfToneArbiter, ranking_order_is_canonical
 from cello_bridge.workshop_db.contracts import AcousticRelease
 
 from .contracts import (
@@ -52,6 +52,9 @@ class ToneEquivalenceAuditor:
             )
             for item in arbitrated.ranked_matches
         )
+        ranking_safe = ranking_order_is_canonical(arbitrated) and all(
+            0.0 <= item.applied_factor <= 1.0 for item in arbitrated.ranked_matches
+        )
         return ToneReconcileSummary(
             release_id=self._release.release_id,
             folded_pairs=len(pre_keys),
@@ -60,6 +63,8 @@ class ToneEquivalenceAuditor:
             vintage_kept=arbitrated.vintage_kept_count,
             top_pair_sku=top_sku,
             factor_consistent=consistent,
+            ranking_safe=ranking_safe,
+            vintage_suspect=arbitrated.suspect_vintage_count,
         )
 
     def run_five_way_audit(
@@ -256,7 +261,14 @@ class ToneEquivalenceAuditor:
         normed_list = [norm.transform_tray(t, anchors) for t in trays]
         folded = folder.fold_trays(normed_list)
         arb = arbiter.arbitrate(folded, accum.current_weights())
-        accum.stage_trays(normed_list, atelier_weights=arb.atelier_weights)
+        # The ruling's per-pair factors drive gradient staging exactly as they
+        # drive ranking, so isolated pairs exit updates and kept vintage pairs
+        # stay at full weight in every batching/permutation mode.
+        accum.stage_trays(
+            normed_list,
+            atelier_weights=arb.atelier_weights,
+            pair_weights=arb.pair_weights,
+        )
         receipt = accum.commit_step()
 
         return ModeParityTrace(

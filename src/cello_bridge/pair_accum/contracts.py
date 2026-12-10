@@ -41,3 +41,6 @@ class WeightUpdateReceipt:
     mean_grads_float: dict[str, float]
     weights_str: dict[str, str]
     weights_float: dict[str, float]
+    # Valid pairs whose arbitration ruling forced factor <= 0 (isolated pairs/
+    # workshops or detained suspicious old material); their gradients never stage.
+    ruling_skipped: int = 0

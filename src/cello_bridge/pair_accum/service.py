@@ -61,6 +61,27 @@ class PairWeightAccumulator:
         # Keyed by (atelier_id, pair_sku) so reduction order is invariant to arrival permutation
         self._pending_grads: dict[tuple[str, str], dict[str, Decimal]] = {}
         self._pads_ignored: int = 0
+        self._ruling_skipped: int = 0
+
+    @staticmethod
+    def _resolve_multiplier(
+        key: tuple[str, str],
+        atelier_id: str,
+        atelier_weights: dict[str, float] | None,
+        pair_weights: dict[tuple[str, str], float] | None,
+    ) -> Decimal:
+        """Resolve the ruling multiplier with per-pair factors taking precedence.
+
+        The wolf arbiter emits one effective ``applied_factor`` per pair in
+        ``pair_weights``; this is the authoritative ruling for weight updates.
+        ``atelier_weights`` remains supported for callers that only screen at the
+        workshop level and for backward compatibility.
+        """
+        if pair_weights is not None and key in pair_weights:
+            return _to_decimal(pair_weights[key])
+        if atelier_weights:
+            return _to_decimal(atelier_weights.get(atelier_id, 1.0))
+        return Decimal(1)
 
     @classmethod
     def from_release(cls, release: AcousticRelease, step_index: int = 0) -> PairWeightAccumulator:
@@ -93,6 +114,7 @@ class PairWeightAccumulator:
         """Discard uncommitted pending gradients without modifying committed weights."""
         self._pending_grads.clear()
         self._pads_ignored = 0
+        self._ruling_skipped = 0
 
     def switch_release(
         self,
@@ -119,6 +141,7 @@ class PairWeightAccumulator:
         self,
         tray: NormalizedPairTray,
         atelier_weights: dict[str, float] | None = None,
+        pair_weights: dict[tuple[str, str], float] | None = None,
     ) -> int:
         """Stage per-pair Decimal gradients from a normalized acoustic tray."""
         if tray.release_id != self._release_id:
@@ -133,8 +156,10 @@ class PairWeightAccumulator:
             key = (vec.atelier_id, vec.pair_sku)
             if key in self._pending_grads:
                 continue
-            mult = _to_decimal(atelier_weights.get(vec.atelier_id, 1.0)) if atelier_weights else Decimal(1)
+            mult = self._resolve_multiplier(key, vec.atelier_id, atelier_weights, pair_weights)
             if mult <= 0:
+                # Ruling isolation/detention: the pair leaves weight updates entirely.
+                self._ruling_skipped += 1
                 self._pads_ignored += 1
                 continue
             pred = self._dot_dec(vec)
@@ -151,10 +176,13 @@ class PairWeightAccumulator:
         self,
         trays: Iterable[NormalizedPairTray],
         atelier_weights: dict[str, float] | None = None,
+        pair_weights: dict[tuple[str, str], float] | None = None,
     ) -> int:
         total = 0
         for tray in trays:
-            total += self.stage_tray(tray, atelier_weights=atelier_weights)
+            total += self.stage_tray(
+                tray, atelier_weights=atelier_weights, pair_weights=pair_weights
+            )
         return total
 
     def stage_scored_candidates(
@@ -162,6 +190,7 @@ class PairWeightAccumulator:
         candidates: Iterable[ScoredPairCandidate],
         vec_lookup: dict[tuple[str, str], NormalizedPairVec],
         atelier_weights: dict[str, float] | None = None,
+        pair_weights: dict[tuple[str, str], float] | None = None,
     ) -> int:
         """Stage gradients directly from pre-folded ScoredPairCandidate residuals."""
         staged = 0
@@ -175,8 +204,9 @@ class PairWeightAccumulator:
             if vec is None or not vec.valid_slot or key in self._pending_grads:
                 self._pads_ignored += 1
                 continue
-            mult = _to_decimal(atelier_weights.get(cand.atelier_id, 1.0)) if atelier_weights else Decimal(1)
+            mult = self._resolve_multiplier(key, cand.atelier_id, atelier_weights, pair_weights)
             if mult <= 0:
+                self._ruling_skipped += 1
                 self._pads_ignored += 1
                 continue
             scaled_err = DECIMAL_CTX.multiply(mult, cand.error_dec)
@@ -203,6 +233,7 @@ class PairWeightAccumulator:
                 mean_grads_float={dim: 0.0 for dim in ACOUSTIC_DIMS},
                 weights_str={dim: str(self._weights[dim]) for dim in ACOUSTIC_DIMS},
                 weights_float={dim: float(self._weights[dim]) for dim in ACOUSTIC_DIMS},
+                ruling_skipped=self._ruling_skipped,
             )
             self.purge_pending()
             return rec
@@ -239,6 +270,7 @@ class PairWeightAccumulator:
             mean_grads_float={dim: float(mean_grads[dim]) for dim in ACOUSTIC_DIMS},
             weights_str={dim: str(self._weights[dim]) for dim in ACOUSTIC_DIMS},
             weights_float={dim: float(self._weights[dim]) for dim in ACOUSTIC_DIMS},
+            ruling_skipped=self._ruling_skipped,
         )
         self.purge_pending()
         return rec

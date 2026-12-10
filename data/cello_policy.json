@@ -24,7 +24,8 @@
         "isolate_wolf_avg": 0.62,
         "dampen_ratio": 0.25,
         "vintage_age_min": 40,
-        "max_vintage_wolf": 0.16
+        "max_vintage_wolf": 0.16,
+        "suspect_vintage_factor": 0.25
       }
     },
     "cremona-r2": {
@@ -50,7 +51,8 @@
         "isolate_wolf_avg": 0.56,
         "dampen_ratio": 0.20,
         "vintage_age_min": 38,
-        "max_vintage_wolf": 0.14
+        "max_vintage_wolf": 0.14,
+        "suspect_vintage_factor": 0.20
       }
     }
   }

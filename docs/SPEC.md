@@ -52,3 +52,48 @@
 1. 五态模式（`single_pair`、`micro_batch`、`full_batch`、`rearranged`、`pad_injected`）的配对排名完全一致，均分与权重最大差值 `<= 1e-12`。
 2. 相同分值的候选配对按 `(atelier_id ASC, pair_sku ASC)` 确定性裁决。
 3. 空白填充槽、超过地平线的未来样本与已撤回目标对统计与梯度的贡献严格为 `0`。
+4. 狼音裁决的每对 `applied_factor ∈ [0,1]`，且排位使用符号安全键（见 §6.2）：任何被降权的低基分对都不可能反超满权干净配对；`ToneReconcileSummary.ranking_safe` 必须为 `true`。
+5. 权重更新只接受裁决后的每对因子：`ISOLATED`/扣住对因子为 `0`，严格不进入梯度分母；`VINTAGE_KEPT` 因子恒为 `1.0`，不被工坊级降权拖累。
+6. 回滚到任意步后用相同数据重跑（无论是否复用请求令牌），排位 SKU 顺序与 50 位 Decimal 权重字符串必须与首次提交对齐。
+
+## 6. 狼音裁决层级、排位安全与权重更新契约
+
+### 6.1 每对裁决因子（`ArbitratedPairItem.applied_factor`）
+
+裁决以“个体狼音指标 + 工坊均值裁决 + 陈化年限”三层证据，对每个有效配对输出唯一因子与标签：
+
+| 判定条件（按优先级） | `outcome_tag` | `applied_factor` | 排位处理 | 权重更新 |
+| --- | --- | --- | --- | --- |
+| `wood_age_yrs >= vintage_age_min` 且 `wolf_tone_idx <= max_vintage_wolf` | `VINTAGE_KEPT` | `1.0`（覆盖工坊因子） | 正常排序 | 全权参与 |
+| `wolf_tone_idx >= isolate_wolf_avg`（年龄不豁免） | `ISOLATED` | `0.0` | 钉在榜尾 | 退出，计入 `ruling_skipped` |
+| 高龄且 `max_vintage_wolf < wolf_tone_idx < isolate_wolf_avg`，工坊非 `ISOLATED` | `VINTAGE_SUSPECT` | `min(suspect_vintage_factor, 工坊因子)`（r1 默认 `0.25`） | 符号安全键排序 | 同系数软参与 |
+| 同上可疑带，但工坊裁决为 `ISOLATED`（工坊因子 `0`） | `ISOLATED`（裁定码 `VINTAGE_SUSPECT_DETAINED`） | `0.0` | 钉在榜尾 | 扣住退出 |
+| 其余配对 | `CLEAR` / `DOWNWEIGHTED` | 工坊 `weight_factor`（`1.0` / `dampen_ratio` / `0.0`） | 符号安全键排序 | 按因子参与 |
+
+`WolfArbitrationOutput.pair_weights` 是以 `(atelier_id, pair_sku)` 为键、值等于该对 `applied_factor` 的映射，是 `PairWeightAccumulator.stage_tray(s)` 的权威入参；`atelier_weights` 仅作向后兼容的回退。流水线与 `tone_audit` 五态回放必须传入同一份 `pair_weights`。
+
+### 6.2 符号安全排位键
+
+调整分仍按契约恒等式保留：`final_score_dec = base_score_dec * factor`（对账字段 `factor_consistent` 校验）。但模型分值是带符号的线性点积，负分乘以 `<1` 的因子会向 `0` 靠近，反而把“基分更低”的对抬到干净配对之前。因此排位键使用单调惩罚值：
+
+```text
+base_score >= 0 : rank_score = factor * base_score
+base_score <  0 : rank_score = base_score - (1 - factor) * |base_score|
+排序键 = (ISOLATED 钉尾标记, -rank_score_dec, atelier_id ASC, pair_sku ASC)
+```
+
+该变换对 `factor=1` 恒等于基分，且对任意 `factor<=1` 都有 `rank_score <= base_score`，从结构上保证降权不会提升任何配对的相对排位。
+
+### 6.3 可疑老料的系统裁定与依据
+
+对进入可疑带/严重隔离的高龄配对，系统生成 `VintageAdjudication`（`decision`、`reason_code`、阈值与实测值、工坊裁决、`basis` 依据元组）：
+
+- `VINTAGE_SUSPECT_PROBATION`：降权留榜——既不盲目满权入榜（防止漏放狼音），也不一扣了之（避免错过稀缺老料）；排位分与梯度同系数衰减。
+- `VINTAGE_SUSPECT_DETAINED`：当其所在工坊已达严重隔离线时扣住，仅保留审计记录，不进排位选择与权重更新。
+- `VINTAGE_SEVERE_ISOLATED`：高龄但个体狼音越过硬隔离线，按隔离处理并留依据。
+
+裁定记录随 `/cello/v1/match` 响应的 `vintage_adjudications`、`vintage_suspect`、`ranking_safe`、`ruling_skipped` 下发，并以 `VINTAGE_ADJUDICATION` 操作写入 `acoust_trace_book`。
+
+### 6.4 回滚重跑对齐
+
+检查点 UID 为确定性的 `ckpt-{release_id}-s{step_index}-{batch_sha8}`。`WorkshopCatalogDb.append_checkpoint` 对 `ckpt_uid` 冲突执行 upsert，使回滚后重跑同一清醒步骤时用重算结果复活 `REWOUND`/`RETRACTED` 槽位；若请求令牌对应的旧检查点已非 `LIVE`，同令牌重跑也会落入重新提交路径并 upsert 令牌映射。由此，乱序分批、整批、回滚重跑在排位与 50 位 Decimal 权重上保持对齐。

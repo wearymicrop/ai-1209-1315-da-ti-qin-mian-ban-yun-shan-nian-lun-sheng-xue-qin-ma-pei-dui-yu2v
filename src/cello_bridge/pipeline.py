@@ -121,7 +121,11 @@ class CelloBridgeCoordinator:
 
         prev_head = self._db.head_checkpoint(rel.release_id)
         self._accum.purge_pending()
-        self._accum.stage_trays(normed, atelier_weights=arbitrated.atelier_weights)
+        self._accum.stage_trays(
+            normed,
+            atelier_weights=arbitrated.atelier_weights,
+            pair_weights=arbitrated.pair_weights,
+        )
         step_rec = self._accum.commit_step()
         ckpt_uid = f"ckpt-{rel.release_id}-s{step_rec.current_step}-{sha[:8]}"
         ckpt = self._accum.make_ckpt(ckpt_uid, pair_count=folded.valid_count)
@@ -141,6 +145,15 @@ class CelloBridgeCoordinator:
         else:
             for q_entry in arbitrated.quarantine_entries:
                 self._db.store_wolf_quarantine(q_entry)
+            if arbitrated.vintage_adjudications:
+                self._db.record_trace(
+                    rel.release_id,
+                    "VINTAGE_ADJUDICATION",
+                    {
+                        "suspect_count": arbitrated.suspect_vintage_count,
+                        "decisions": [adj._asdict() for adj in arbitrated.vintage_adjudications],
+                    },
+                )
             final_weights = step_rec.weights_float
 
         reconcile = auditor.audit_arbitration(folded, arbitrated)
@@ -153,6 +166,11 @@ class CelloBridgeCoordinator:
             "masked_pairs": folded.masked_count,
             "mean_score": round(folded.mean_score_float, 8),
             "vintage_kept": arbitrated.vintage_kept_count,
+            "vintage_suspect": arbitrated.suspect_vintage_count,
+            "suspect_vintage_count": arbitrated.suspect_vintage_count,
+            "ranking_safe": reconcile.ranking_safe,
+            "ruling_skipped": step_rec.ruling_skipped,
+            "vintage_adjudications": [adj._asdict() for adj in arbitrated.vintage_adjudications],
             "updated_weights": {k: round(v, 8) for k, v in final_weights.items()},
             "reconcile": reconcile._asdict(),
             "ranked_matches": [
@@ -161,8 +179,10 @@ class CelloBridgeCoordinator:
                     "pair_sku": m.pair_sku,
                     "atelier_id": m.atelier_id,
                     "final_score": round(m.final_score_float, 8),
+                    "applied_factor": m.applied_factor,
                     "outcome_tag": m.outcome_tag,
                     "wood_age_yrs": m.wood_age_yrs,
+                    "wolf_tone_idx": m.wolf_tone_idx,
                 }
                 for m in arbitrated.ranked_matches
             ],

@@ -126,7 +126,15 @@ class WorkshopCatalogDb:
             "SELECT * FROM acoust_dedup_tokens WHERE request_token = ?", (request_token,)
         ).fetchone()
         if dup is not None:
-            return DedupAck(dup["request_token"], dup["ckpt_uid"], dup["release_id"], dup["batch_sha"], True)
+            dup_ckpt = self._handle.execute(
+                "SELECT lifecycle_state FROM acoust_ckpt_log WHERE ckpt_uid = ?",
+                (dup["ckpt_uid"],),
+            ).fetchone()
+            # A live prior attempt is a true idempotent replay. If its checkpoint
+            # was later rewound/retracted, the same-token rerun is a fresh commit
+            # and falls through to revive the deterministic checkpoint slot.
+            if dup_ckpt is None or dup_ckpt["lifecycle_state"] == "LIVE":
+                return DedupAck(dup["request_token"], dup["ckpt_uid"], dup["release_id"], dup["batch_sha"], True)
 
         top = self._handle.execute(
             "SELECT COALESCE(MAX(step_index), 0) AS max_step FROM acoust_ckpt_log "
@@ -138,13 +146,25 @@ class WorkshopCatalogDb:
             raise VersionLockError(f"Step guard failed for '{ckpt.release_id}': expected {guard_step}, live {live_step}")
 
         with self._handle:
+            # A rollback marks later checkpoints REWOUND but keeps their rows; a
+            # deterministic rerun of the same (release, step, batch) then reuses
+            # the same ckpt_uid. Upsert revives that slot with the recomputed
+            # checkpoint so rollback-rerun stays aligned instead of hitting a PK
+            # collision. Dedup-token early returns above preserve idempotency for
+            # identical request tokens.
             self._handle.execute(
                 "INSERT INTO acoust_ckpt_log (ckpt_uid, release_id, step_index, pair_count, weights_doc, lifecycle_state) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(ckpt_uid) DO UPDATE SET "
+                "release_id=excluded.release_id, step_index=excluded.step_index, "
+                "pair_count=excluded.pair_count, weights_doc=excluded.weights_doc, "
+                "lifecycle_state=excluded.lifecycle_state",
                 (ckpt.ckpt_uid, ckpt.release_id, ckpt.step_index, ckpt.pair_count, json.dumps(ckpt.weights_decimal_str), ckpt.lifecycle_state),
             )
             self._handle.execute(
-                "INSERT INTO acoust_dedup_tokens (request_token, ckpt_uid, release_id, batch_sha) VALUES (?, ?, ?, ?)",
+                "INSERT INTO acoust_dedup_tokens (request_token, ckpt_uid, release_id, batch_sha) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(request_token) DO UPDATE SET "
+                "ckpt_uid=excluded.ckpt_uid, release_id=excluded.release_id, batch_sha=excluded.batch_sha",
                 (request_token, ckpt.ckpt_uid, ckpt.release_id, batch_sha),
             )
             self._write_trace(ckpt.release_id, "CKPT_APPENDED", {"uid": ckpt.ckpt_uid, "step": ckpt.step_index})
@@ -227,6 +247,10 @@ class WorkshopCatalogDb:
             "SELECT COUNT(*) AS total FROM acoust_trace_book WHERE release_id = ?", (release_id,)
         ).fetchone()
         return int(row["total"]) if row else 0
+
+    def record_trace(self, release_id: str, op_name: str, meta: dict[str, Any]) -> None:
+        """Append an immutable diagnostic trace record (e.g. vintage adjudication basis)."""
+        self._write_trace(release_id, op_name, meta)
 
     def _write_trace(self, release_id: str, op_name: str, meta: dict[str, Any]) -> None:
         self._handle.execute(

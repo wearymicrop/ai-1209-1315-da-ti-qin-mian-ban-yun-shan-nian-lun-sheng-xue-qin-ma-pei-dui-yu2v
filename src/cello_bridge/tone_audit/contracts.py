@@ -39,6 +39,10 @@ class ToneReconcileSummary(NamedTuple):
     vintage_kept: int
     top_pair_sku: str
     factor_consistent: bool
+    # True when emitted ranks are contiguous and follow the sign-safe ruling key,
+    # i.e. downweighting can never let a low-score pair overtake a clean pair.
+    ranking_safe: bool = True
+    vintage_suspect: int = 0
 
 
 class AcousticBenchResult(NamedTuple):
